@@ -312,7 +312,49 @@
 
   // iOS shrinks long text to fit, down to 75% of its size, and beyond that lets it run
   // off the left edge with a fade.
+  // Only a finished result is horizontally scrollable; typing, expressions and
+  // temporary peeks keep their original presentation and gestures.
+  function resultOnDisplay() {
+    return !secret.armed && !decimalPeeking && !opPeeking &&
+      (newTrick.ready || (!newTrick.active && !pending() && entry === null));
+  }
+
+  function updateResultEdges() {
+    const scrolling = displayEl.classList.contains('result-scroll');
+    const max = Math.max(0, displayEl.scrollWidth - displayEl.clientWidth);
+    const position = Math.max(0, Math.min(max, displayEl.scrollLeft || 0));
+    displayEl.classList.toggle('result-hidden-left', scrolling && position > 1);
+    displayEl.classList.toggle('result-hidden-right', scrolling && max - position > 1);
+  }
+
+  function fitResult() {
+    displayEl.classList.add('result-scroll');
+    displayEl.classList.remove('clipped');
+    textEl.style.fontSize = '';
+    const base = parseFloat(getComputedStyle(textEl).fontSize) || BASE_FONT;
+    const avail = displayEl.clientWidth;
+    const naturalWidth = textEl.scrollWidth;
+    if (avail > 0 && naturalWidth > avail - 2) {
+      const digits = (textEl.textContent.match(/\d/g) || []).length;
+      // Ensure 11-digit results remain fully legible. Longer results keep the
+      // same minimum type size and scroll rather than shrinking indefinitely.
+      const floor = digits <= 11 ? 0.25 : MIN_SCALE;
+      const size = Math.max(base * floor, base * (avail - 2) / naturalWidth);
+      textEl.style.fontSize = (Math.floor(size * 100) / 100) + 'px';
+    }
+    // Start at the least-significant digits, as the original calculator did.
+    displayEl.scrollLeft = Math.max(0, displayEl.scrollWidth - avail);
+    updateResultEdges();
+  }
+
   function fitText(el, container) {
+    if (container === displayEl) {
+      if (resultOnDisplay()) { fitResult(); return; }
+      displayEl.classList.remove('result-scroll');
+      displayEl.classList.remove('result-hidden-left');
+      displayEl.classList.remove('result-hidden-right');
+      displayEl.scrollLeft = 0;
+    }
     el.style.fontSize = '';   // back to the CSS size, which scales with screen width
     const base = parseFloat(getComputedStyle(el).fontSize) || BASE_FONT;
     const avail = container.clientWidth;
@@ -1188,15 +1230,41 @@
   deleteKey.addEventListener('pointercancel', endDeleteReset);
   deleteKey.addEventListener('pointerleave', endDeleteReset);
 
-  // Swipe on the display deletes the last character (iOS behaviour).
+  // A completed result scrolls naturally under the finger. Elsewhere, retain
+  // the existing swipe-to-delete gesture, including while entering numbers.
+  displayEl.addEventListener('scroll', updateResultEdges, { passive: true });
   let swipeStart = null;
-  displayEl.addEventListener('pointerdown', (e) => { swipeStart = { x: e.clientX, y: e.clientY }; });
+  let resultMouseDrag = null;
+  displayEl.addEventListener('pointerdown', (e) => {
+    swipeStart = null;
+    if (displayEl.classList.contains('result-scroll')) {
+      // Touch scrolling is native (including momentum); allow desktop dragging too.
+      if (e.pointerType === 'mouse' && e.button === 0 &&
+          displayEl.scrollWidth > displayEl.clientWidth) {
+        resultMouseDrag = { id: e.pointerId, x: e.clientX, left: displayEl.scrollLeft };
+        displayEl.setPointerCapture(e.pointerId);
+      }
+      return;
+    }
+    swipeStart = { x: e.clientX, y: e.clientY };
+  });
+  displayEl.addEventListener('pointermove', (e) => {
+    if (resultMouseDrag && resultMouseDrag.id === e.pointerId) {
+      displayEl.scrollLeft = resultMouseDrag.left - (e.clientX - resultMouseDrag.x);
+      updateResultEdges();
+    }
+  });
   displayEl.addEventListener('pointerup', (e) => {
+    resultMouseDrag = null;
     if (!swipeStart) return;
     const dx = e.clientX - swipeStart.x, dy = e.clientY - swipeStart.y;
     swipeStart = null;
-    if (secret.armed) return;
+    if (secret.armed || displayEl.classList.contains('result-scroll')) return;
     if (Math.abs(dx) > 30 && Math.abs(dy) < 50) backspace();
+  });
+  displayEl.addEventListener('pointercancel', () => {
+    swipeStart = null;
+    resultMouseDrag = null;
   });
 
   // Long-press helper for the two round buttons.
