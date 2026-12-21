@@ -220,6 +220,35 @@ button svg {
   will-change: font-size;
 }
 
+/* Result-only horizontal scrolling. Auto margin right-aligns short numbers
+   without making the beginning of an overflowing number unreachable. */
+.display.result-scroll {
+  justify-content: flex-start;
+  overflow-x: auto;
+  overflow-y: hidden;
+  touch-action: pan-x;
+  overscroll-behavior-x: contain;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+.display.result-scroll::-webkit-scrollbar { display: none; }
+.display.result-scroll .display-text {
+  flex: 0 0 auto;
+  margin-left: auto;
+}
+.display.result-hidden-left {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 calc(15 * var(--u)));
+  mask-image: linear-gradient(to right, transparent, #000 calc(15 * var(--u)));
+}
+.display.result-hidden-right {
+  -webkit-mask-image: linear-gradient(to left, transparent, #000 calc(15 * var(--u)));
+  mask-image: linear-gradient(to left, transparent, #000 calc(15 * var(--u)));
+}
+.display.result-hidden-left.result-hidden-right {
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 calc(15 * var(--u)), #000 calc(100% - 15 * var(--u)), transparent);
+  mask-image: linear-gradient(to right, transparent, #000 calc(15 * var(--u)), #000 calc(100% - 15 * var(--u)), transparent);
+}
+
 .expr,
 .display,
 .keypad {
@@ -555,3 +584,4 @@ button svg {
   line-height: 1.3;
   text-align: center;
 }
+
