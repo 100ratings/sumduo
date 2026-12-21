@@ -51,5 +51,33 @@ function make(fetcher=async()=>({ok:true,text:async()=>csv})){
  let resolve;let d=make(()=>new Promise(r=>resolve=r));d.keys('2.');d.keys('1+2=+3=');resolve({ok:true,text:async()=>csv});await d.tick();d.force('+',4174679644);
  let e=make(()=>new Promise(r=>resolve=r));e.keys('2.');e.keys('123');e.el('historyBtn').fire('pointerdown');resolve({ok:true,text:async()=>csv});await e.tick();assert.equal(e.state().secret.target,123);assert.equal(e.state().secret.mode,'classic');
  let f=make((_url,{signal})=>new Promise((res,rej)=>signal.addEventListener('abort',()=>rej(Error('abort')))));f.keys('2.');f.runTimers(10000);await f.tick();assert.equal(f.state().secret.target,null);assert.equal(f.state().secret.mode,null);
+ // Result-only scrolling: use layout measurements that scale with the font.
+ const longCsv='"Rank","Channel ID","Posts","Followers (In Millions)","Following","ImageURL"\n"1","test","123456789","123.99","456",""';
+ let g=make(async()=>({ok:true,text:async()=>longCsv}));
+ const display=g.el('display'), text=g.el('displayText');
+ Object.defineProperty(text,'scrollWidth',{get(){return Math.ceil(this.textContent.length * 32 * ((parseFloat(this.style.fontSize)||64)/64))}});
+ Object.defineProperty(display,'scrollWidth',{get(){return Math.max(this.clientWidth,text.scrollWidth)}});
+ display.setPointerCapture=()=>{};
+ // Ordinary input retains swipe-to-delete.
+ g.keys('123');assert(!display.classList.contains('result-scroll'));
+ display.fire('pointerdown',{clientX:200,clientY:10});display.fire('pointerup',{clientX:100,clientY:10});assert.equal(g.screen(),'12');
+ g.reset();g.keys('1.');await g.tick();g.keys('1+2=+3=');g.force('+',123456789123456);
+ assert(display.classList.contains('result-scroll'));assert(display.scrollLeft>0);
+ assert(display.classList.contains('result-hidden-left'));assert(!display.classList.contains('result-hidden-right'));
+ const result=g.screen(),start=display.scrollLeft;
+ display.fire('pointerdown',{pointerType:'mouse',button:0,clientX:100,clientY:10});
+ display.fire('pointermove',{clientX:100+start,clientY:10});
+ display.fire('pointerup',{clientX:100+start,clientY:10});
+ assert.equal(display.scrollLeft,0);assert(!display.classList.contains('result-hidden-left'));assert(display.classList.contains('result-hidden-right'));
+ assert.equal(g.screen(),result);assert.equal(g.state().shown,123456789123456);
+ g.press('1');assert(!display.classList.contains('result-scroll'));assert.equal(display.scrollLeft,0);
+ let h=make();
+ const hd=h.el('display'),ht=h.el('displayText');
+ Object.defineProperty(ht,'scrollWidth',{get(){return Math.ceil(this.textContent.length * 32 * ((parseFloat(this.style.fontSize)||64)/64))}});
+ Object.defineProperty(hd,'scrollWidth',{get(){return Math.max(this.clientWidth,ht.scrollWidth)}});
+ h.keys('17.');await h.tick();h.keys('1+2=+3=');h.force('+',61482392006);
+ assert.equal(h.screen(),'61.482.392.006');assert.equal(hd.scrollLeft,0);assert(!hd.classList.contains('result-hidden-left'));assert(!hd.classList.contains('result-hidden-right'));
+ hd.fire('pointerdown',{clientX:200,clientY:10});hd.fire('pointerup',{clientX:100,clientY:10});assert.equal(h.screen(),'61.482.392.006');
+ console.log('PASS: result-only horizontal dragging, 11-digit fit, both edge indicators, preserved input swipe-to-delete');
  console.log('PASS: arithmetic, percent, delete, classic, new, date, settings, 50 ranks, 10/11-digit + and - force, fractional result, peek, no stale target on network/malformed/timeout and delayed fetch, race prevention');
 })().catch(e=>{console.error(e);process.exit(1)});
