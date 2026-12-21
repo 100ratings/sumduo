@@ -30,6 +30,9 @@
   const signKeys = Array.from(document.querySelectorAll('.key.op')).filter((k) => k.dataset.key === '+' || k.dataset.key === '-');
 
   const MAX_DIGITS = 9;
+  const CELEBRITY_MAX_DIGITS = 15;
+  const CELEBRITY_CSV = 'https://docs.google.com/spreadsheets/d/17nFjn4UhCIs5BO8HXcjlqm2gA_xosGQwLJID2xFuUaQ/gviz/tq?tqx=out:csv&sheet=Final';
+  const CELEBRITY_TIMEOUT_MS = 10000;
   const BASE_FONT = 64;
   const MIN_SCALE = 0.75;
   const LONG_PRESS_MS = 700;
@@ -182,6 +185,16 @@
   let completedExpressions = 0;
   let guidedOperator = null;
   let guidedDigits = '';
+  let celebrityRequest = null;
+  let celebrityStatus = 'idle';
+  let exactCelebrityResult = false;
+  function classicMode() { return secret.mode === 'classic' || secret.mode === 'celebrity'; }
+  function celebrityMode() { return secret.mode === 'celebrity'; }
+  function cancelCelebrityRequest() {
+    if (celebrityRequest) celebrityRequest.abort();
+    celebrityRequest = null;
+    celebrityStatus = 'idle';
+  }
 
   const newTrick = {
     active: false,
@@ -260,6 +273,9 @@
   function formatNumber(n) {
     if (Number.isNaN(n) || !isFinite(n)) return 'Error';
     if (Object.is(n, -0)) return '-0';
+    if ((celebrityMode() || exactCelebrityResult) && Number.isSafeInteger(n)) {
+      return formatEntry(String(n));
+    }
     const abs = Math.abs(n);
     if (abs !== 0 && (abs >= 1e9 || abs < 1e-8)) {
       let [m, e] = n.toExponential(8).split('e');
@@ -278,7 +294,7 @@
 
   // A number as a plain entry string (no commas), for turning results into editable entries.
   function toEntry(n) {
-    const s = String(round9(n));
+    const s = String((celebrityMode() || exactCelebrityResult) && Number.isSafeInteger(n) ? n : round9(n));
     return s.includes('e') || !isFinite(n) ? null : s;
   }
 
@@ -301,7 +317,7 @@
     const base = parseFloat(getComputedStyle(el).fontSize) || BASE_FONT;
     const avail = container.clientWidth;
     if (el.scrollWidth > avail) {
-      el.style.fontSize = Math.max(base * MIN_SCALE, base * avail / el.scrollWidth).toFixed(2) + 'px';
+      el.style.fontSize = Math.max(base * ((celebrityMode() || exactCelebrityResult) ? 0.25 : MIN_SCALE), base * avail / el.scrollWidth).toFixed(2) + 'px';
     }
     container.classList.toggle('clipped', el.scrollWidth > avail + 0.5);
   }
@@ -323,6 +339,7 @@
   }
 
   function resetAll() {
+    exactCelebrityResult = false;
     typedSinceResult = false;
     cancelNewTrick();
     raw = [];
@@ -342,7 +359,8 @@
   // ---------- Input handlers ----------
   function inputDigit(d) {
     if (newTrick.ready) return;
-    if (!secret.armed && secret.mode === 'classic' && entry === null && !pending()) {
+    if (!secret.armed && entry === null && !pending()) exactCelebrityResult = false;
+    if (!secret.armed && classicMode() && entry === null && !pending()) {
       completedExpressions = 0;  // Typing a fresh number after = begins a new calculation.
     }
     if (!secret.armed) { guidedOperator = null; guidedDigits = ''; }
@@ -366,7 +384,7 @@
     } else {
       if (d === '.' && entry.includes('.')) return;
       const digits = entry.replace(/[-.]/g, '').length;
-      if (d !== '.' && digits >= MAX_DIGITS) return;
+      if (d !== '.' && digits >= (celebrityMode() && secret.armed ? CELEBRITY_MAX_DIGITS : MAX_DIGITS)) return;
       if (entry === '0' && d !== '.') entry = d;
       else if (entry === '-0' && d !== '.') entry = '-' + d;
       else entry += d;
@@ -387,7 +405,7 @@
     // The correct sign can still replace that pending operator and arm the force.
     const last = raw[raw.length - 1];
     const replacePendingOp = entry === null && typeof last === 'string';
-    const guidedTap = secret.mode === 'classic' && secret.target !== null &&
+    const guidedTap = classicMode() && secret.target !== null &&
       guidedOperator === op && guidedDigits !== '' && entry === null &&
       (!pending() || replacePendingOp);
     const seq = guidedDigits;
@@ -464,7 +482,7 @@
     raw = [];
     tokens = [];
     entry = null;
-    if (secret.mode === 'classic' && secret.target !== null && completedNow) {
+    if (classicMode() && (secret.target !== null || celebrityStatus === 'loading') && completedNow) {
       completedExpressions = Math.min(2, completedExpressions + 1);
     }
     refreshGuidedOperator();
@@ -584,7 +602,8 @@
   //   6 o'clock  all delta digits entered, ready for =
   function showTell() {
     let x2 = 17, y2 = 12;                                   // 3 o'clock
-    if (secret.armed && secret.idx >= secret.seq.length) { x2 = 12; y2 = 17; }   // 6 o'clock
+    if (celebrityStatus === 'loading') { x2 = 12; y2 = 7; } // 12 o'clock while fetching
+    else if (secret.armed && secret.idx >= secret.seq.length) { x2 = 12; y2 = 17; }   // 6 o'clock
     else if (secret.target !== null) { x2 = 7; y2 = 12; }  // 9 o'clock
     minuteHand.setAttribute('x2', String(x2));
     minuteHand.setAttribute('y2', String(y2));
@@ -596,16 +615,19 @@
     if (secret.armed) {
       if (secret.started) return;
       const count = (secret.seq.match(/\d/g) || []).length;
-      const key = digitKeys.find((candidate) => candidate.dataset.key === String(count));
-      if (key) key.classList.add('secret-count-hint');
+      // 10 digits: dot on 0. 11–15: dots on 0 and the units digit.
+      const hints = count >= 10 ? ['0', String(count - 10)] : [String(count)];
+      digitKeys.filter((key) => hints.includes(key.dataset.key)).forEach((key) => key.classList.add('secret-count-hint'));
       return;
     }
-    if (secret.mode !== 'classic' || secret.target === null || !guidedOperator) return;
+    if (!classicMode() || secret.target === null || !guidedOperator) return;
     const key = signKeys.find((candidate) => candidate.dataset.key === guidedOperator);
     if (key) key.classList.add('secret-count-hint');
   }
 
   function setTarget(n, mode = secret.mode || 'classic') {
+    cancelCelebrityRequest();
+    exactCelebrityResult = false;
     if (Number.isNaN(n) || n === null) return clearTarget();
     secret.target = round9(n);
     secret.mode = mode === 'new' ? 'new' : 'classic';
@@ -618,6 +640,7 @@
   }
 
   function clearTarget() {
+    cancelCelebrityRequest();
     secret.target = null;
     secret.mode = null;
     completedExpressions = 0;
@@ -626,6 +649,76 @@
     localStorage.removeItem(STORAGE_KEY);
     localStorage.removeItem(MODE_STORAGE_KEY);
     showTell();
+  }
+
+  // Google Sheets' public CSV response is quoted, including fields containing commas
+  // or escaped quotes. Read the header instead of depending on column positions.
+  function parseCelebrityCSV(csv, rank) {
+    const rows = [];
+    let row = [], field = '', quoted = false;
+    for (let i = 0; i < csv.length; i++) {
+      const ch = csv[i];
+      if (ch === '"') {
+        if (quoted && csv[i + 1] === '"') { field += '"'; i++; }
+        else quoted = !quoted;
+      } else if (!quoted && (ch === ',' || ch === '\n' || ch === '\r')) {
+        row.push(field); field = '';
+        if (ch !== ',') {
+          if (ch === '\r' && csv[i + 1] === '\n') i++;
+          rows.push(row); row = [];
+        }
+      } else field += ch;
+    }
+    if (quoted) throw new Error('Invalid CSV');
+    if (row.length || field) { row.push(field); rows.push(row); }
+    const headers = (rows.shift() || []).map((v) => v.replace(/^\uFEFF/, '').trim().toLowerCase());
+    const columns = ['rank', 'posts', 'followers (in millions)', 'following'].map((h) => headers.indexOf(h));
+    if (columns.some((c) => c < 0)) throw new Error('Unexpected columns');
+    const [r, p, f, g] = columns;
+    const matches = rows.filter((v) => Number(v[r]) === rank);
+    if (matches.length !== 1) throw new Error('Rank missing or duplicated');
+    const values = [matches[0][p], matches[0][f], matches[0][g]].map((v) => String(v ?? '').trim());
+    if (!/^\d+$/.test(values[0]) || !/^\d+(?:\.\d+)?$/.test(values[1]) || !/^\d+$/.test(values[2])) throw new Error('Invalid stats');
+    const target = Number(String(Number(values[0])) + String(Math.floor(Number(values[1]))) + String(Number(values[2])));
+    if (!Number.isSafeInteger(target) || target <= 0 || String(target).length > CELEBRITY_MAX_DIGITS) throw new Error('Unsupported target');
+    return target;
+  }
+
+  async function configureCelebrity() {
+    if (secret.armed || newTrick.active || newTrick.ready || pending() ||
+        entry === null || !/^\d{1,2}$/.test(entry)) return;
+    const rank = Number(entry);
+    if (rank < 1 || rank > 50) return;
+    clearTarget();
+    resetAll();
+    const request = new AbortController();
+    celebrityRequest = request;
+    celebrityStatus = 'loading';
+    secret.mode = 'celebrity';
+    showTell();
+    const timeout = setTimeout(() => request.abort(), CELEBRITY_TIMEOUT_MS);
+    try {
+      const response = await fetch(CELEBRITY_CSV, { cache: 'no-store', credentials: 'omit', signal: request.signal });
+      if (!response.ok) throw new Error('CSV HTTP ' + response.status);
+      const target = parseCelebrityCSV(await response.text(), rank);
+      if (celebrityRequest !== request || request.signal.aborted) return;
+      // Freeze only this performance's fresh value; never reuse it on a reload.
+      secret.target = target;
+      celebrityStatus = 'ready';
+      refreshGuidedOperator();
+      showTell();
+      render();
+    } catch (_error) {
+      if (celebrityRequest !== request) return;
+      clearTarget();
+      render();
+    } finally {
+      clearTimeout(timeout);
+      if (celebrityRequest === request) {
+        celebrityRequest = null;
+        if (celebrityStatus === 'loading') { clearTarget(); render(); }
+      }
+    }
   }
 
   function cancelNewTrick() {
@@ -697,7 +790,13 @@
 
   // The number the spectator would need to enter after op to land on the target.
   function neededFor(op) {
-    return round9(solveOperand(prospectiveTokens(op), secret.target));
+    const t = prospectiveTokens(op);
+    if (celebrityMode() && t.length === 2) {
+      if (op === '+') return secret.target - t[0];
+      if (op === '-') return t[0] - secret.target;
+      if (op === '/') return t[0] / secret.target;
+    }
+    return round9(solveOperand(t, secret.target));
   }
 
   // The displayed operation must really reach the saved target.
@@ -705,15 +804,17 @@
   function refreshGuidedOperator() {
     guidedOperator = null;
     guidedDigits = '';
-    if (secret.mode !== 'classic' || secret.target === null ||
+    if (!classicMode() || secret.target === null ||
         secret.armed || completedExpressions < 2 ||
         !Number.isFinite(shown) || !Number.isFinite(secret.target)) return;
     const op = shown <= secret.target ? '+' : '-';
-    const q = round9(Math.abs(secret.target - shown));
+    const difference = Math.abs(secret.target - shown);
+    const q = celebrityMode() ? (Number.isSafeInteger(difference) ? difference : Number(difference.toPrecision(15))) : round9(difference);
     const seq = String(q);
     const digits = (seq.match(/\d/g) || []).length;
     if (!Number.isFinite(q) || !/^\d+(?:\.\d+)?$/.test(seq) ||
-        digits > MAX_DIGITS || round9(apply(shown, op, q)) !== secret.target) return;
+        digits > (celebrityMode() ? CELEBRITY_MAX_DIGITS : MAX_DIGITS) ||
+        (celebrityMode() ? apply(shown, op, q) : round9(apply(shown, op, q))) !== secret.target) return;
     guidedOperator = op;
     guidedDigits = seq;
   }
@@ -721,7 +822,10 @@
   function arm(op, seq) {
     const q = Number(seq);
     if (tokens[tokens.length - 1] !== op ||
-        !Number.isFinite(q) || round9(evalWith(tokens, q)) !== secret.target) return false;
+        !Number.isFinite(q)) return false;
+    const result = celebrityMode() && tokens.length === 2
+      ? apply(tokens[0], op, q) : round9(evalWith(tokens, q));
+    if (result !== secret.target) return false;
     secret.seq = seq;
     secret.idx = 0;
     secret.started = false;
@@ -755,6 +859,7 @@
   function finishForce() {
     typedSinceResult = false;
     const t = secret.target;
+    exactCelebrityResult = celebrityMode();
     lastExpr = bigText();   // reads like a genuine sum, e.g. "25×40"
     raw = [];
     tokens = [];
@@ -783,6 +888,7 @@
       case 'percent': return inputPercent();
       case '+': case '-': case '*': case '/': return inputOperator(key);
       case '=': return inputEquals();
+      case '.': return configureCelebrity();
       default:
         if (/^[0-9.]$/.test(key)) return inputDigit(key);
     }
@@ -1028,13 +1134,14 @@
   }, { capture: true });
 
   // Long-pressing the decimal key reveals the configured number; a short press
-  // remains the normal decimal-point input.
+  // selects a celebrity rank instead of entering a decimal point.
   decimalKey.addEventListener('pointerdown', (e) => {
     clearTimeout(decimalPeekTimer);
     const pointerId = e.pointerId;
     decimalPeekTimer = setTimeout(() => {
-      if (secret.target === null || secret.armed) return;
+      if (secret.armed) return;
       decimalPeekedPointers.add(pointerId);
+      if (secret.target === null) return;
       decimalPeeking = true;
       textEl.textContent = formatNumber(secret.target);
       fitText(textEl, displayEl);
@@ -1179,7 +1286,7 @@
       if (e.key === 'Escape') { e.preventDefault(); closeHintSettings(); }
       return;
     }
-    const map = { Enter: '=', '=': '=', Backspace: 'bs', Escape: 'clear', '%': 'percent', x: '*', X: '*' };
+    const map = { ',': '.', Enter: '=', '=': '=', Backspace: 'bs', Escape: 'clear', '%': 'percent', x: '*', X: '*' };
     const key = map[e.key] || e.key;
     if (/^[0-9.+\-*\/=]$/.test(key) || key === 'clear' || key === 'percent' || key === 'bs') press(key);
   });
@@ -1200,3 +1307,4 @@
   // Debug hooks (not visible in UI).
   window.__calc = { press, state: () => ({ raw: raw.slice(), tokens: tokens.slice(), entry, shown, lastExpr, secret: { ...secret } }), setTarget, clearTarget, neededFor };
 })();
+
